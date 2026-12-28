@@ -80,16 +80,13 @@ public class MainActivity extends AppCompatActivity {
             FirebaseAuth.getInstance().signInWithCredential(credential)
                     .addOnCompleteListener(this, (com.google.android.gms.tasks.OnCompleteListener<AuthResult>) result -> {
                         if (result.isSuccessful() && result.getResult() != null && result.getResult().getUser() != null) {
-                            result.getResult().getUser().getIdToken(true).addOnCompleteListener(tokenTask -> {
-                                if (tokenTask.isSuccessful() && tokenTask.getResult() != null) {
-                                    String token = tokenTask.getResult().getToken();
-                                    String js = "if(window.__nativeLoginSuccess){window.__nativeLoginSuccess("
-                                            + JSONObject.quote(token) + ");}";
-                                    webView.evaluateJavascript(js, null);
-                                } else {
-                                    notifyLoginError("Login token nahi mila. Dobara try karo.");
-                                }
-                            });
+                            // ASAL Google ID token bhejo (account.getIdToken()).
+                            // Firebase ka apna token bhejne se website par
+                            // "Invalid Value (auth/invalid-credential)" error aata tha.
+                            String token = account.getIdToken();
+                            String js = "if(window.__nativeLoginSuccess){window.__nativeLoginSuccess("
+                                    + JSONObject.quote(token) + ");}";
+                            webView.evaluateJavascript(js, null);
                         } else {
                             String msg = "Firebase login fail ho gaya.";
                             if (result.getException() != null && result.getException().getMessage() != null) {
