@@ -13,12 +13,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Setup Android SDK cmdline-tools
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: '11076708'
-      - name: Install SDK packages
+      - name: Install Android SDK packages
         run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          which sdkmanager || ls $ANDROID_HOME/cmdline-tools/ || ls /usr/local/lib/android/sdk/cmdline-tools/
           yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-34" "build-tools;34.0.0"
       - name: Setup Gradle
