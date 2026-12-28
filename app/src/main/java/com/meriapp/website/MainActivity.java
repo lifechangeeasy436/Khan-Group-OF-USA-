@@ -20,6 +20,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.tasks.Task;
 import com.google.firebase.auth.AuthCredential;
+import com.google.firebase.auth.AuthResult;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.GoogleAuthProvider;
 import org.json.JSONObject;
@@ -77,7 +78,7 @@ public class MainActivity extends AppCompatActivity {
             }
             AuthCredential credential = GoogleAuthProvider.getCredential(account.getIdToken(), null);
             FirebaseAuth.getInstance().signInWithCredential(credential)
-                    .addOnCompleteListener(this, result -> {
+                    .addOnCompleteListener(this, (com.google.android.gms.tasks.OnCompleteListener<AuthResult>) result -> {
                         if (result.isSuccessful() && result.getUser() != null) {
                             result.getUser().getIdToken(true).addOnCompleteListener(tokenTask -> {
                                 if (tokenTask.isSuccessful() && tokenTask.getResult() != null) {
