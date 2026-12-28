@@ -192,7 +192,7 @@ public class MainActivity extends AppCompatActivity {
                 + "window.__nativePendingResolve=function(token){"
                 + "window.__nativeLoginInProgress=false;"
                 + "import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js').then(function(m){"
-                + "return import('./APIbase64.js').then(function(api){"
+                + "return import('https://khan-group-usai.netlify.app/APIbase64.js').then(function(api){"
                 + "var cred=m.GoogleAuthProvider.credential(null,token);"
                 + "return m.signInWithCredential(api.auth,cred);"
                 + "});"
