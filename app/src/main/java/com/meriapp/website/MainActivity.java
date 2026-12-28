@@ -190,7 +190,7 @@ public class MainActivity extends AppCompatActivity {
                 + "window.__nativeLoginInProgress=false;"
                 + "import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js').then(function(m){"
                 + "return import('https://khan-group-usai.netlify.app/APIbase64.js').then(function(api){"
-                + "var cred=m.GoogleAuthProvider.credential(null,token);"
+                + "var cred=m.GoogleAuthProvider.credential(token,null);"
                 + "return m.signInWithCredential(api.auth,cred);"
                 + "});"
                 + "}).catch(function(err){console.error('Native login error:',err); b.disabled=false; b.innerHTML=orig; var e=document.getElementById('authErr'); if(e){e.textContent=(err&&err.message)||'Login failed'; e.classList.add('show');}});"
