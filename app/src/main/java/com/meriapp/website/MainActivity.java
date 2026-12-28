@@ -1,7 +1,6 @@
 package com.meriapp.website;
 
 import android.Manifest;
-import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -24,6 +23,67 @@ public class MainActivity extends AppCompatActivity {
     private static final int PERM_REQ = 1003;
     private static final String SITE_URL = "https://khan-group-usai.netlify.app/";
 
+    // WebView ki settings jo Firebase / Google login ke liye zaroori hain
+    private void configureWebView(WebView wv) {
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        // Popup windows ki ijazat — iske baghair Firebase popup band ho jata hai
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        // User-Agent se "; wv" hata do taake Google isay asal browser samjhe.
+        // Warna Google WebView mein login rok kar "Create account" par bhej deta hai.
+        try {
+            String ua = s.getUserAgentString();
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", ""));
+        } catch (Exception ignored) {}
+        if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
+        try { CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true); } catch (Exception ignored) {}
+    }
+
+    // Sirf http/https links WebView ke andar kholo, baqi (tel, intent waghera) system ko do
+    private boolean handleScheme(String url) {
+        if (url == null) return false;
+        if (url.startsWith("http://") || url.startsWith("https://")) return false;
+        try {
+            Intent intent;
+            if (url.startsWith("intent://")) {
+                intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+            } else {
+                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            }
+            startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private WebViewClient makeClient(final boolean isPopup) {
+        return new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleScheme(url);
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleScheme(request.getUrl().toString());
+            }
+            @Override public void onPageFinished(WebView v, String url) {
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                if (isPopup && url != null && url.contains("khan-group-usai.netlify.app")) {
+                    // Login mukammal ho gaya — popup band karke main page refresh karo
+                    closePopup();
+                    if (webView != null) webView.reload();
+                }
+            }
+        };
+    }
+
     private WebChromeClient makeChromeClient(final boolean isPopup) {
         return new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
@@ -42,26 +102,12 @@ public class MainActivity extends AppCompatActivity {
                 runOnUiThread(() -> request.grant(request.getResources()));
             }
             @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
-                // Firebase / Google login aksar nayi window (popup) mangta hai.
-                // Usay app ke andar hi ek chhoti WebView mein kholte hain,
-                // taake login app se bahar browser mein na jaye.
+                // Firebase / Google login nayi window (popup) kholta hai.
+                // Usay app ke andar hi ek alag WebView mein kholo taake login app se bahar na jaye.
                 popupWebView = new WebView(MainActivity.this);
-                WebSettings ps = popupWebView.getSettings();
-                ps.setJavaScriptEnabled(true);
-                ps.setDomStorageEnabled(true);
-                ps.setAllowFileAccess(true);
-                ps.setAllowContentAccess(true);
-                if (Build.VERSION.SDK_INT >= 21) ps.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                configureWebView(popupWebView);
                 popupWebView.setWebChromeClient(makeChromeClient(true));
-                popupWebView.setWebViewClient(new WebViewClient() {
-                    @Override public void onPageFinished(WebView v, String url) {
-                        // Login mukammal ho jaye to popup band karke wapas main page par aa jao
-                        if (url != null && (url.contains("khan-group-usai.netlify.app") || url.contains("__/auth/handler"))) {
-                            closePopup();
-                            if (webView != null) webView.reload();
-                        }
-                    }
-                });
+                popupWebView.setWebViewClient(makeClient(true));
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
                 addContentView(popupWebView, params);
@@ -91,34 +137,10 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         webView = new WebView(this);
         setContentView(webView);
-        WebSettings s = webView.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
-        s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        // Firebase login ko cookies / storage chahiye hoti hai
-        try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
-        try { CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true); } catch (Exception ignored) {}
-        if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        configureWebView(webView);
         askPermissions();
         webView.setWebChromeClient(makeChromeClient(false));
-        webView.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                // Google / Firebase auth wale links ko app ke andar hi kholo,
-                // bahar Chrome mein mat bhejo warna login adhoora reh jata hai
-                if (url != null && (url.contains("accounts.google.com")
-                        || url.contains("firebaseapp.com")
-                        || url.contains("__/auth")
-                        || url.contains("identitytoolkit.googleapis.com"))) {
-                    view.loadUrl(url);
-                    return true;
-                }
-                return false;
-            }
-        });
+        webView.setWebViewClient(makeClient(false));
         webView.loadUrl(SITE_URL);
     }
 
