@@ -79,8 +79,8 @@ public class MainActivity extends AppCompatActivity {
             AuthCredential credential = GoogleAuthProvider.getCredential(account.getIdToken(), null);
             FirebaseAuth.getInstance().signInWithCredential(credential)
                     .addOnCompleteListener(this, (com.google.android.gms.tasks.OnCompleteListener<AuthResult>) result -> {
-                        if (result.isSuccessful() && result.getUser() != null) {
-                            result.getUser().getIdToken(true).addOnCompleteListener(tokenTask -> {
+                        if (result.isSuccessful() && result.getResult() != null && result.getResult().getUser() != null) {
+                            result.getResult().getUser().getIdToken(true).addOnCompleteListener(tokenTask -> {
                                 if (tokenTask.isSuccessful() && tokenTask.getResult() != null) {
                                     String token = tokenTask.getResult().getToken();
                                     String js = "if(window.__nativeLoginSuccess){window.__nativeLoginSuccess("
