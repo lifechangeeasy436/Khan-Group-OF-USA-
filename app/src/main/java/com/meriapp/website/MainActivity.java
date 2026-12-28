@@ -23,6 +23,12 @@ import com.google.firebase.auth.AuthCredential;
 import com.google.firebase.auth.AuthResult;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.GoogleAuthProvider;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
 public class MainActivity extends AppCompatActivity {
@@ -43,6 +49,16 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void startGoogleSignIn() {
             runOnUiThread(() -> startNativeGoogleSignIn());
+        }
+        @JavascriptInterface
+        public void onSessionSaved() {
+            // Session website ke IndexedDB mein save ho gaya — page reload karo,
+            // website khud login user ko pehchan kar dashboard khol degi
+            runOnUiThread(() -> { if (webView != null) webView.reload(); });
+        }
+        @JavascriptInterface
+        public void onSessionError(String msg) {
+            runOnUiThread(() -> notifyLoginError("Session save nahi hua: " + msg));
         }
     }
 
@@ -76,25 +92,34 @@ public class MainActivity extends AppCompatActivity {
                 notifyLoginError("Google se token nahi mila. Dobara try karo.");
                 return;
             }
-            AuthCredential credential = GoogleAuthProvider.getCredential(account.getIdToken(), null);
-            FirebaseAuth.getInstance().signInWithCredential(credential)
-                    .addOnCompleteListener(this, (com.google.android.gms.tasks.OnCompleteListener<AuthResult>) result -> {
-                        if (result.isSuccessful() && result.getResult() != null && result.getResult().getUser() != null) {
-                            // ASAL Google ID token bhejo (account.getIdToken()).
-                            // Firebase ka apna token bhejne se website par
-                            // "Invalid Value (auth/invalid-credential)" error aata tha.
-                            String token = account.getIdToken();
-                            String js = "if(window.__nativeLoginSuccess){window.__nativeLoginSuccess("
-                                    + JSONObject.quote(token) + ");}";
-                            webView.evaluateJavascript(js, null);
-                        } else {
-                            String msg = "Firebase login fail ho gaya.";
-                            if (result.getException() != null && result.getException().getMessage() != null) {
-                                msg += " " + result.getException().getMessage();
-                            }
-                            notifyLoginError(msg);
-                        }
-                    });
+            // Asal Google ID token ko Firebase REST se exchange karke
+            // Firebase ID token + refresh token lo, phir website mein session banao.
+            // (signInWithCredential wala rasta WebView mein "Invalid Value" de raha tha.)
+            final String googleIdToken = account.getIdToken();
+            new Thread(() -> {
+                try {
+                    JSONObject resp = exchangeGoogleToken(googleIdToken);
+                    String fbIdToken = resp.optString("idToken", "");
+                    String refreshToken = resp.optString("refreshToken", "");
+                    String localId = resp.optString("localId", "");
+                    String email = resp.optString("email", account.getEmail() != null ? account.getEmail() : "");
+                    long expiresInSec = 3600;
+                    try { expiresInSec = Long.parseLong(resp.optString("expiresIn", "3600")); } catch (Exception ignored) {}
+                    if (fbIdToken.isEmpty() || refreshToken.isEmpty() || localId.isEmpty()) {
+                        runOnUiThread(() -> notifyLoginError("Firebase se login token nahi mila. Dobara try karo."));
+                        return;
+                    }
+                    long expirationTime = System.currentTimeMillis() + expiresInSec * 1000L;
+                    String displayName = account.getDisplayName() != null ? account.getDisplayName() : "";
+                    String photoUrl = (account.getPhotoUrl() != null) ? account.getPhotoUrl().toString() : "";
+                    String sessionJson = buildSessionJson(localId, email, displayName, photoUrl,
+                            fbIdToken, refreshToken, expirationTime);
+                    runOnUiThread(() -> injectSession(sessionJson));
+                } catch (Exception e) {
+                    final String m = e.getMessage() != null ? e.getMessage() : "namaloom error";
+                    runOnUiThread(() -> notifyLoginError("Login exchange fail: " + m));
+                }
+            }).start();
         } catch (ApiException e) {
             // User ne cancel kiya ya koi aur masla — website ko bata do taake button wapas ON ho jaye
             if (e.getStatusCode() != 12501) {
@@ -104,6 +129,102 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception e) {
             notifyLoginError("Login mein masla: " + e.getMessage());
+        }
+    }
+
+    // Google ID token -> Firebase tokens (REST accounts:signInWithIdp)
+    private JSONObject exchangeGoogleToken(String googleIdToken) throws Exception {
+        String postBody = "id_token=" + Uri.encode(googleIdToken) + "&providerId=google.com";
+        JSONObject body = new JSONObject();
+        body.put("postBody", postBody);
+        body.put("requestUri", "http://localhost");
+        body.put("returnSecureToken", true);
+        URL url = new URL("https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=AIzaSyAp3_foVCGrpOEm_bTfLHjzs-f5bsYelO4");
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(20000);
+        conn.setRequestProperty("Content-Type", "application/json");
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int code = conn.getResponseCode();
+        BufferedReader br = new BufferedReader(new InputStreamReader(
+                code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(), StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+        br.close();
+        JSONObject resp = new JSONObject(sb.toString());
+        if (code < 200 || code >= 300) {
+            String msg = resp.optJSONObject("error") != null ? resp.optJSONObject("error").optString("message", "") : sb.toString();
+            throw new Exception("HTTP " + code + " " + msg);
+        }
+        return resp;
+    }
+
+    // Firebase Web SDK (10.12) ke UserImpl.toJSON() jaisa session object
+    private String buildSessionJson(String uid, String email, String displayName, String photoUrl,
+                                    String fbIdToken, String refreshToken, long expirationTime) throws Exception {
+        JSONObject sts = new JSONObject();
+        sts.put("refreshToken", refreshToken);
+        sts.put("accessToken", fbIdToken);
+        sts.put("expirationTime", expirationTime);
+        JSONObject provider = new JSONObject();
+        provider.put("providerId", "google.com");
+        provider.put("uid", email);
+        if (displayName != null && !displayName.isEmpty()) provider.put("displayName", displayName);
+        if (email != null && !email.isEmpty()) provider.put("email", email);
+        provider.put("phoneNumber", JSONObject.NULL);
+        if (photoUrl != null && !photoUrl.isEmpty()) provider.put("photoURL", photoUrl);
+        JSONObject user = new JSONObject();
+        user.put("uid", uid);
+        if (email != null && !email.isEmpty()) user.put("email", email);
+        user.put("emailVerified", true);
+        if (displayName != null && !displayName.isEmpty()) user.put("displayName", displayName);
+        user.put("isAnonymous", false);
+        if (photoUrl != null && !photoUrl.isEmpty()) user.put("photoURL", photoUrl);
+        user.put("phoneNumber", JSONObject.NULL);
+        user.put("tenantId", JSONObject.NULL);
+        org.json.JSONArray providers = new org.json.JSONArray();
+        providers.put(provider);
+        user.put("providerData", providers);
+        user.put("stsTokenManager", sts);
+        long now = System.currentTimeMillis();
+        user.put("createdAt", String.valueOf(now));
+        user.put("lastLoginAt", now);
+        user.put("apiKey", "AIzaSyAp3_foVCGrpOEm_bTfLHjzs-f5bsYelO4");
+        user.put("appName", "[DEFAULT]");
+        return user.toString();
+    }
+
+    // Session ko website ke IndexedDB (firebaseLocalStorageDb) mein likho, phir reload
+    private void injectSession(String sessionJson) {
+        String key = "firebase:authUser:AIzaSyAp3_foVCGrpOEm_bTfLHjzs-f5bsYelO4:[DEFAULT]";
+        String js = "(function(){"
+                + "var user=" + sessionJson + ";"
+                + "var key=" + JSONObject.quote(key) + ";"
+                + "function put(db){return new Promise(function(res,rej){"
+                + "try{var tx=db.transaction(['firebaseLocalStorage'],'readwrite');"
+                + "var store=tx.objectStore('firebaseLocalStorage');"
+                + "var req=store.put({fbase_key:key,value:user});"
+                + "req.onsuccess=function(){res(true);}; req.onerror=function(){rej(req.error);};"
+                + "tx.oncomplete=function(){try{db.close();}catch(e){}};"
+                + "}catch(e){rej(e);}});}"
+                + "function openDb(){return new Promise(function(res,rej){"
+                + "try{var r=indexedDB.open('firebaseLocalStorageDb',1);"
+                + "r.onupgradeneeded=function(){try{var db=r.result;if(!db.objectStoreNames.contains('firebaseLocalStorage')){db.createObjectStore('firebaseLocalStorage',{keyPath:'fbase_key'});}}catch(e){}};"
+                + "r.onsuccess=function(){res(r.result);}; r.onerror=function(){rej(r.error);};"
+                + "}catch(e){rej(e);}});}"
+                + "openDb().then(function(db){return put(db);}).then(function(){"
+                + "try{AndroidApp.onSessionSaved();}catch(e){location.reload();}"
+                + "}).catch(function(err){"
+                + "try{AndroidApp.onSessionError(String(err&&err.message||err));}catch(e){}"
+                + "});"
+                + "})();";
+        try { webView.evaluateJavascript(js, null); } catch (Exception e) {
+            notifyLoginError("Session save nahi hua: " + e.getMessage());
         }
     }
 
@@ -171,7 +292,7 @@ public class MainActivity extends AppCompatActivity {
                 + "if(window.__nativeBridgeInstalled) return; window.__nativeBridgeInstalled=true;"
                 + "window.__nativeLoginSuccess=function(token){"
                 + "try{"
-                + "if(window.__nativePendingResolve){var r=window.__nativePendingResolve;window.__nativePendingResolve=null;window.__nativePendingReject=null;r(token);}"
+                + "/* session seedha IndexedDB mein save hota hai, token wala purana rasta band */"
                 + "}catch(e){}};"
                 + "window.__nativeLoginError=function(msg){"
                 + "try{"
@@ -186,15 +307,6 @@ public class MainActivity extends AppCompatActivity {
                 + "window.__nativeLoginInProgress=true;"
                 + "ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();"
                 + "var orig=b.innerHTML; b.disabled=true; b.innerHTML='Connecting...';"
-                + "window.__nativePendingResolve=function(token){"
-                + "window.__nativeLoginInProgress=false;"
-                + "import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js').then(function(m){"
-                + "return import('https://khan-group-usai.netlify.app/APIbase64.js').then(function(api){"
-                + "var cred=m.GoogleAuthProvider.credential(token,null);"
-                + "return m.signInWithCredential(api.auth,cred);"
-                + "});"
-                + "}).catch(function(err){console.error('Native login error:',err); b.disabled=false; b.innerHTML=orig; var e=document.getElementById('authErr'); if(e){e.textContent=(err&&err.message)||'Login failed'; e.classList.add('show');}});"
-                + "};"
                 + "window.__nativePendingReject=function(err){"
                 + "window.__nativeLoginInProgress=false; b.disabled=false; b.innerHTML=orig;"
                 + "if(err && err.message && err.message!=='cancelled'){var e=document.getElementById('authErr'); if(e){e.textContent=err.message; e.classList.add('show');}}"
