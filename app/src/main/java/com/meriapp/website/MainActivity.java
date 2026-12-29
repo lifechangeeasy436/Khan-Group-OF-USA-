@@ -312,7 +312,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.5");
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.6");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
@@ -425,6 +425,14 @@ public class MainActivity extends AppCompatActivity {
                     + "\n  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) return null;";
             if (!original.contains(marker)) return null;
             String patched = original.replace(marker, replacement);
+            patched = patched.replace(
+                    "  getAuth,\n",
+                    "  getAuth,\n  initializeAuth,\n  browserLocalPersistence,\n");
+            patched = patched.replace(
+                    "export const auth = getAuth(app);",
+                    "export const auth = navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1"
+                            + " ? initializeAuth(app, { persistence: browserLocalPersistence, popupRedirectResolver: null })"
+                            + " : getAuth(app);");
             return new WebResourceResponse("application/javascript", "UTF-8",
                     new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception ignored) {
