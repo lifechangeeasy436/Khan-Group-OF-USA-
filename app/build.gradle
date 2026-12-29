@@ -3,12 +3,12 @@ plugins { id 'com.android.application'
 android {
   namespace 'com.meriapp.website'
   compileSdk 34
-  defaultConfig {
+    defaultConfig {
     applicationId "com.meriapp.website"
     minSdk 23
     targetSdk 34
-    versionCode 8
-    versionName "1.7"
+    versionCode 9
+    versionName "1.8"
   }
   signingConfigs {
     release {
@@ -35,6 +35,7 @@ dependencies {
   implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
   implementation platform('com.google.firebase:firebase-bom:33.1.2')
   implementation 'com.google.firebase:firebase-auth'
+  implementation 'com.google.firebase:firebase-messaging'
   implementation 'com.google.android.gms:play-services-auth:21.2.0'
 }
 configurations.all {

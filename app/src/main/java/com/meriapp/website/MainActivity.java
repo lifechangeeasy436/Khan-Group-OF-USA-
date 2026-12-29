@@ -13,12 +13,13 @@ import android.widget.FrameLayout;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import com.google.android.gms.tasks.Task;
+import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
 import com.google.android.gms.auth.api.signin.GoogleSignInClient;
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.common.api.ApiException;
-import com.google.android.gms.tasks.Task;
 import com.google.firebase.auth.AuthCredential;
 import com.google.firebase.auth.AuthResult;
 import com.google.firebase.auth.FirebaseAuth;
@@ -55,6 +56,16 @@ public class MainActivity extends AppCompatActivity {
             // Session website ke IndexedDB mein save ho gaya — page reload karo,
             // website khud login user ko pehchan kar dashboard khol degi
             runOnUiThread(() -> { if (webView != null) webView.reload(); });
+        }
+        // Website ko app ka FCM token do taake woh user ke account mein save kare.
+        // Sirf app mein hoga — browser mein AndroidApp mojood hi nahi hota.
+        @JavascriptInterface
+        public String getFcmToken() {
+            try {
+                return getSharedPreferences("push_prefs", MODE_PRIVATE).getString("fcm_token", "");
+            } catch (Exception e) {
+                return "";
+            }
         }
         @JavascriptInterface
         public void onSessionError(String msg) {
@@ -371,12 +382,39 @@ public class MainActivity extends AppCompatActivity {
         configureWebView(webView);
         try { webView.addJavascriptInterface(new AppBridge(), "AndroidApp"); } catch (Exception ignored) {}
         askPermissions();
+        KhanMessagingService.createChannel(this);
+        fetchFcmToken();
         webView.setWebChromeClient(makeChromeClient(false));
         webView.setWebViewClient(makeClient(false));
         webView.loadUrl(SITE_URL);
     }
 
+    // FCM token lo aur save karo — website baad mein isay user account se jodegi
+    private void fetchFcmToken() {
+        try {
+            FirebaseMessaging.getInstance().getToken()
+                    .addOnCompleteListener(task -> {
+                        if (task.isSuccessful() && task.getResult() != null) {
+                            try {
+                                getSharedPreferences("push_prefs", MODE_PRIVATE)
+                                        .edit().putString("fcm_token", task.getResult()).apply();
+                            } catch (Exception ignored) {}
+                        }
+                    });
+        } catch (Exception ignored) {}
+    }
+
     private void askPermissions() {
+        // Android 13+ par notification permission lazmi hai warna bell/banner nahi aayega
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(this,
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS}, PERM_REQ);
+                }
+            } catch (Exception ignored) {}
+        }
         String[] perms = {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.READ_EXTERNAL_STORAGE};
         for (String p : perms) {
