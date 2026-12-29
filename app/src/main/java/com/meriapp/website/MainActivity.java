@@ -405,22 +405,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void askPermissions() {
-        // Android 13+ par notification permission lazmi hai warna bell/banner nahi aayega
-        if (Build.VERSION.SDK_INT >= 33) {
-            try {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-                    ActivityCompat.requestPermissions(this,
-                            new String[]{Manifest.permission.POST_NOTIFICATIONS}, PERM_REQ);
-                }
-            } catch (Exception ignored) {}
-        }
         String[] perms = {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.READ_EXTERNAL_STORAGE};
-        for (String p : perms) {
-            if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED)
-                ActivityCompat.requestPermissions(this, perms, PERM_REQ);
+        if (Build.VERSION.SDK_INT >= 33) {
+            String[] allPerms = new String[perms.length + 1];
+            System.arraycopy(perms, 0, allPerms, 0, perms.length);
+            allPerms[perms.length] = Manifest.permission.POST_NOTIFICATIONS;
+            perms = allPerms;
         }
+        boolean needsRequest = false;
+        for (String p : perms)
+            if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED)
+                needsRequest = true;
+        if (needsRequest) ActivityCompat.requestPermissions(this, perms, PERM_REQ);
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
