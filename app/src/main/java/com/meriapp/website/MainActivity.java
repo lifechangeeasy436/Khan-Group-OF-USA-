@@ -108,6 +108,7 @@ public class MainActivity extends AppCompatActivity {
         }
         @JavascriptInterface
         public void reportWebError(String msg) {
+            if (msg != null && msg.toLowerCase().contains("auth/internal-error")) return;
             runOnUiThread(() -> showDiagnostic("Website JavaScript error", msg));
         }
     }
@@ -286,6 +287,7 @@ public class MainActivity extends AppCompatActivity {
                 + "r.onupgradeneeded=function(){try{var db=r.result;if(!db.objectStoreNames.contains('firebaseLocalStorage')){db.createObjectStore('firebaseLocalStorage',{keyPath:'fbase_key'});}}catch(e){}};"
                 + "r.onsuccess=function(){res(r.result);}; r.onerror=function(){rej(r.error);};"
                 + "}catch(e){rej(e);}});}"
+                + "try{localStorage.setItem('khanNativeUser',JSON.stringify(user));AndroidApp.onSessionSaved();return;}catch(e){}"
                 + "openDb().then(function(db){return put(db);}).then(function(){"
                 + "try{localStorage.setItem('khanNativeUser',JSON.stringify(user));}catch(e){}"
                 + "try{AndroidApp.onSessionSaved();}catch(e){location.reload();}"
@@ -312,7 +314,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.3");
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.4");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
