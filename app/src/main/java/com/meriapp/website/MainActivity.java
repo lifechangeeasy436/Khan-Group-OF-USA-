@@ -4,12 +4,26 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Color;
+import android.net.http.SslError;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.*;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -45,18 +59,36 @@ public class MainActivity extends AppCompatActivity {
     private static final String WEB_CLIENT_ID = "936320013602-fv2o7looid0okt08di7i0919huvtsoc7.apps.googleusercontent.com";
     private GoogleSignInClient googleClient;
     private boolean pushInitStarted = false;
+    private FrameLayout rootLayout;
+    private LinearLayout diagnosticPanel;
+    private TextView diagnosticTitle;
+    private TextView diagnosticDetails;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pageLoadWatchdog;
+    private Runnable splashWatchdog;
+    private Runnable authOperationWatchdog;
+    private int navigationGeneration = 0;
+    private boolean pageFinished = false;
+    private String lastDiagnosticMessage = "";
+    private static final long PAGE_LOAD_TIMEOUT_MS = 25000L;
+    private static final long STARTUP_TIMEOUT_MS = 20000L;
 
     // Website se aane wale login clicks ko yahan pakadte hain
     public class AppBridge {
         @JavascriptInterface
         public void startGoogleSignIn() {
-            runOnUiThread(() -> startNativeGoogleSignIn());
+            runOnUiThread(() -> { if (isTrustedSite()) startNativeGoogleSignIn(); });
         }
         @JavascriptInterface
         public void onSessionSaved() {
             // Session website ke IndexedDB mein save ho gaya — page reload karo,
             // website khud login user ko pehchan kar dashboard khol degi
-            runOnUiThread(() -> { if (webView != null) webView.reload(); });
+            runOnUiThread(() -> {
+                if (!isTrustedSite()) return;
+                clearAuthOperationWatchdog();
+                hideDiagnostic();
+                if (webView != null) webView.reload();
+            });
         }
         // Website ko app ka FCM token do taake woh user ke account mein save kare.
         // Sirf app mein hoga — browser mein AndroidApp mojood hi nahi hota.
@@ -72,6 +104,10 @@ public class MainActivity extends AppCompatActivity {
         public void onSessionError(String msg) {
             runOnUiThread(() -> notifyLoginError("Session save nahi hua: " + msg));
         }
+        @JavascriptInterface
+        public void reportWebError(String msg) {
+            runOnUiThread(() -> showDiagnostic("Website JavaScript error", msg));
+        }
     }
 
     private void startNativeGoogleSignIn() {
@@ -82,6 +118,8 @@ public class MainActivity extends AppCompatActivity {
                     .build();
             googleClient = GoogleSignIn.getClient(this, opts);
             Intent intent = googleClient.getSignInIntent();
+            scheduleAuthOperationTimeout("Google login timed out",
+                    "Google account picker se 60 seconds mein response nahi mila. Retry dabakar dobara koshish karein.", 60000L);
             startActivityForResult(intent, GOOGLE_REQ);
         } catch (Exception e) {
             notifyLoginError("Google sign-in shuru nahi hua: " + e.getMessage());
@@ -89,14 +127,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void notifyLoginError(String msg) {
-        try {
-            String js = "if(window.__nativeLoginError){window.__nativeLoginError("
-                    + JSONObject.quote(msg) + ");}";
-            webView.evaluateJavascript(js, null);
-        } catch (Exception ignored) {}
+        clearAuthOperationWatchdog();
+        if ("cancelled".equals(msg)) return;
+        final String safeMessage = msg != null ? msg : "Login fail hua, lekin detail nahi mili.";
+        runOnUiThread(() -> {
+            try {
+                if (webView != null) {
+                    String js = "if(window.__nativeLoginError){window.__nativeLoginError("
+                            + JSONObject.quote(safeMessage) + ");}";
+                    webView.evaluateJavascript(js, null);
+                }
+            } catch (Exception ignored) {}
+            showDiagnostic("Google/Firebase login error", safeMessage);
+        });
     }
 
     private void handleGoogleResult(Intent data) {
+        clearAuthOperationWatchdog();
         try {
             Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
             GoogleSignInAccount account = task.getResult(ApiException.class);
@@ -108,6 +155,8 @@ public class MainActivity extends AppCompatActivity {
             // Firebase ID token + refresh token lo, phir website mein session banao.
             // (signInWithCredential wala rasta WebView mein "Invalid Value" de raha tha.)
             final String googleIdToken = account.getIdToken();
+            scheduleAuthOperationTimeout("Firebase login exchange timed out",
+                    "Google se response mil gaya, lekin Firebase token exchange 45 seconds mein complete nahi hua.", 45000L);
             new Thread(() -> {
                 try {
                     JSONObject resp = exchangeGoogleToken(googleIdToken);
@@ -126,7 +175,11 @@ public class MainActivity extends AppCompatActivity {
                     String photoUrl = (account.getPhotoUrl() != null) ? account.getPhotoUrl().toString() : "";
                     String sessionJson = buildSessionJson(localId, email, displayName, photoUrl,
                             fbIdToken, refreshToken, expirationTime);
-                    runOnUiThread(() -> injectSession(sessionJson));
+                    runOnUiThread(() -> {
+                        scheduleAuthOperationTimeout("Firebase session save timed out",
+                                "Login token mil gaya, lekin website session 15 seconds mein save/reload nahi hui.", 15000L);
+                        injectSession(sessionJson);
+                    });
                 } catch (Exception e) {
                     final String m = e.getMessage() != null ? e.getMessage() : "namaloom error";
                     runOnUiThread(() -> notifyLoginError("Login exchange fail: " + m));
@@ -289,16 +342,43 @@ public class MainActivity extends AppCompatActivity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return handleScheme(request.getUrl().toString());
             }
+            @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
+                if (!isPopup) beginPageWatchdog(v);
+            }
             @Override public void onPageFinished(WebView v, String url) {
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
                 if (!isPopup) {
-                    injectLoginBridge();
-                    if (url != null && url.startsWith("https://khan-group-usai.netlify.app/"))
+                    pageFinished = true;
+                    if (pageLoadWatchdog != null) mainHandler.removeCallbacks(pageLoadWatchdog);
+                    if (isTrustedUrl(url)) {
+                        injectLoginBridge();
+                        startSplashWatchdog(v);
                         v.postDelayed(() -> initializePushServices(), 2000);
+                    }
                 }
                 if (isPopup && url != null && url.contains("khan-group-usai.netlify.app")) {
                     closePopup();
                     if (webView != null) webView.reload();
+                }
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (!isPopup && request.isForMainFrame()) {
+                    showDiagnostic("Website load error",
+                            "WebView error code " + error.getErrorCode() + ": " + error.getDescription());
+                }
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (!isPopup && request.isForMainFrame()) {
+                    showDiagnostic("Website HTTP error", "Server ne HTTP " + response.getStatusCode()
+                            + " return kiya. Host: " + safeHost(request.getUrl().toString()));
+                }
+            }
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                handler.cancel();
+                if (!isPopup) {
+                    showDiagnostic("Secure connection error", "Certificate check fail hua. Host: "
+                            + safeHost(error.getUrl()) + ", SSL error code: " + error.getPrimaryError()
+                            + ". Security ke liye unsafe connection allow nahi kiya gaya.");
                 }
             }
         };
@@ -308,6 +388,8 @@ public class MainActivity extends AppCompatActivity {
     private void injectLoginBridge() {
         String js = "(function(){"
                 + "if(window.__nativeBridgeInstalled) return; window.__nativeBridgeInstalled=true;"
+                + "window.addEventListener('error',function(e){try{AndroidApp.reportWebError((e.message||'JavaScript error')+' (line '+(e.lineno||'?')+')');}catch(x){}});"
+                + "window.addEventListener('unhandledrejection',function(e){try{var r=e.reason;AndroidApp.reportWebError('Unhandled promise rejection: '+(r&&r.message||r||'unknown'));}catch(x){}});"
                 + "window.__nativeLoginSuccess=function(token){"
                 + "try{"
                 + "/* session seedha IndexedDB mein save hota hai, token wala purana rasta band */"
@@ -365,10 +447,175 @@ public class MainActivity extends AppCompatActivity {
                 resultMsg.sendToTarget();
                 return true;
             }
+            @Override public boolean onConsoleMessage(ConsoleMessage message) {
+                if (!isPopup && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    String source = message.sourceId() != null ? message.sourceId() : "site script";
+                    lastDiagnosticMessage = sanitizeDiagnostic(message.message() + "\nSource: "
+                            + source + ", line " + message.lineNumber());
+                    showDiagnostic("Website JavaScript error", lastDiagnosticMessage);
+                }
+                return true;
+            }
             @Override public void onCloseWindow(WebView window) {
                 closePopup();
             }
         };
+    }
+
+    private boolean isTrustedSite() {
+        return webView != null && isTrustedUrl(webView.getUrl());
+    }
+
+    private boolean isTrustedUrl(String url) {
+        try { return "khan-group-usai.netlify.app".equalsIgnoreCase(Uri.parse(url).getHost()); }
+        catch (Exception ignored) { return false; }
+    }
+
+    private String safeHost(String url) {
+        try {
+            String host = Uri.parse(url).getHost();
+            return host != null ? host : "unknown";
+        } catch (Exception ignored) { return "unknown"; }
+    }
+
+    private String sanitizeDiagnostic(String message) {
+        String safe = message != null ? message : "Koi detail available nahi.";
+        safe = safe.replaceAll("AIza[0-9A-Za-z_-]{20,}", "[API key hidden]");
+        safe = safe.replaceAll("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}", "[token hidden]");
+        safe = safe.replaceAll("(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", "[email hidden]");
+        safe = safe.replaceAll("https?://[^\\s]+", "[URL hidden]");
+        return safe.length() > 1000 ? safe.substring(0, 1000) + "…" : safe;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void createDiagnosticPanel() {
+        diagnosticPanel = new LinearLayout(this);
+        diagnosticPanel.setOrientation(LinearLayout.VERTICAL);
+        diagnosticPanel.setGravity(Gravity.CENTER_VERTICAL);
+        diagnosticPanel.setPadding(dp(22), dp(22), dp(22), dp(22));
+        diagnosticPanel.setBackgroundColor(Color.rgb(255, 248, 246));
+        diagnosticTitle = new TextView(this);
+        diagnosticTitle.setTextColor(Color.rgb(150, 30, 30));
+        diagnosticTitle.setTextSize(22);
+        diagnosticTitle.setText("App error");
+        diagnosticPanel.addView(diagnosticTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView scroll = new ScrollView(this);
+        diagnosticDetails = new TextView(this);
+        diagnosticDetails.setTextColor(Color.rgb(35, 35, 35));
+        diagnosticDetails.setTextSize(16);
+        diagnosticDetails.setTextIsSelectable(true);
+        diagnosticDetails.setPadding(0, dp(14), 0, dp(14));
+        scroll.addView(diagnosticDetails);
+        diagnosticPanel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        Button retry = new Button(this);
+        retry.setText("Retry / Dobara koshish");
+        retry.setOnClickListener(v -> retryPage());
+        diagnosticPanel.addView(retry, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button copy = new Button(this);
+        copy.setText("Copy error");
+        copy.setOnClickListener(v -> copyDiagnostics());
+        diagnosticPanel.addView(copy, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        rootLayout.addView(diagnosticPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        diagnosticPanel.setVisibility(View.GONE);
+    }
+
+    private void showDiagnostic(String title, String message) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread(() -> showDiagnostic(title, message));
+            return;
+        }
+        if (diagnosticPanel == null) return;
+        String safe = sanitizeDiagnostic(message);
+        lastDiagnosticMessage = safe;
+        diagnosticTitle.setText(title);
+        diagnosticDetails.setText("Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
+                + "Site: khan-group-usai.netlify.app\n\n" + safe
+                + "\n\nError isi device par dikhaya gaya hai; login token/password collect ya copy nahi hota.");
+        diagnosticPanel.setVisibility(View.VISIBLE);
+        if (pageLoadWatchdog != null) mainHandler.removeCallbacks(pageLoadWatchdog);
+        if (splashWatchdog != null) mainHandler.removeCallbacks(splashWatchdog);
+        clearAuthOperationWatchdog();
+    }
+
+    private void hideDiagnostic() {
+        if (diagnosticPanel != null) diagnosticPanel.setVisibility(View.GONE);
+    }
+
+    private void copyDiagnostics() {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null && diagnosticDetails != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Khan Group app error", diagnosticDetails.getText()));
+            Toast.makeText(this, "Error details copy ho gayi", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void retryPage() {
+        clearAuthOperationWatchdog();
+        hideDiagnostic();
+        if (webView != null) {
+            webView.stopLoading();
+            webView.loadUrl(SITE_URL);
+        }
+    }
+
+    private void beginPageWatchdog(WebView view) {
+        navigationGeneration++;
+        final int generation = navigationGeneration;
+        pageFinished = false;
+        lastDiagnosticMessage = "";
+        hideDiagnostic();
+        if (pageLoadWatchdog != null) mainHandler.removeCallbacks(pageLoadWatchdog);
+        if (splashWatchdog != null) mainHandler.removeCallbacks(splashWatchdog);
+        clearAuthOperationWatchdog();
+        pageLoadWatchdog = () -> {
+            if (generation == navigationGeneration && !pageFinished) {
+                showDiagnostic("Website load timed out",
+                        "Android WebView ne 25 seconds mein page load complete nahi kiya. Network/asset error callback na mila ho to bhi yahan timeout dikh raha hai.");
+            }
+        };
+        mainHandler.postDelayed(pageLoadWatchdog, PAGE_LOAD_TIMEOUT_MS);
+    }
+
+    private void startSplashWatchdog(WebView view) {
+        if (splashWatchdog != null) mainHandler.removeCallbacks(splashWatchdog);
+        final int generation = navigationGeneration;
+        splashWatchdog = () -> {
+            if (generation != navigationGeneration || view != webView) return;
+            String probe = "(function(){var e=document.getElementById('splashScreen');return !!(e&&e.classList.contains('show'));})()";
+            try {
+                view.evaluateJavascript(probe, result -> {
+                    if (generation != navigationGeneration || view != webView) return;
+                    if ("true".equals(result)) {
+                        String detail = "Website ka main page load ho gaya, lekin Device Verify/auth startup 20 seconds baad bhi complete nahi hua.";
+                        if (lastDiagnosticMessage != null && !lastDiagnosticMessage.isEmpty())
+                            detail += "\n\nAakhri WebView error: " + lastDiagnosticMessage;
+                        showDiagnostic("App startup/auth timed out", detail);
+                    }
+                });
+            } catch (Exception e) {
+                showDiagnostic("App startup check fail", "Page load hua lekin startup state check nahi ho saki: " + e.getClass().getSimpleName());
+            }
+        };
+        mainHandler.postDelayed(splashWatchdog, STARTUP_TIMEOUT_MS);
+    }
+
+    private void scheduleAuthOperationTimeout(String title, String details, long timeoutMs) {
+        clearAuthOperationWatchdog();
+        authOperationWatchdog = () -> showDiagnostic(title, details);
+        mainHandler.postDelayed(authOperationWatchdog, timeoutMs);
+    }
+
+    private void clearAuthOperationWatchdog() {
+        if (authOperationWatchdog != null) mainHandler.removeCallbacks(authOperationWatchdog);
+        authOperationWatchdog = null;
     }
 
     private void closePopup() {
@@ -385,7 +632,11 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         webView = new WebView(this);
-        setContentView(webView);
+        rootLayout = new FrameLayout(this);
+        rootLayout.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(rootLayout);
+        createDiagnosticPanel();
         configureWebView(webView);
         try { webView.addJavascriptInterface(new AppBridge(), "AndroidApp"); } catch (Exception ignored) {}
         askPermissions();
@@ -435,6 +686,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == GOOGLE_REQ) {
+            clearAuthOperationWatchdog();
             handleGoogleResult(data);
             return;
         }
@@ -460,5 +712,11 @@ public class MainActivity extends AppCompatActivity {
         else if (popupWebView != null) closePopup();
         else if (webView != null && webView.canGoBack()) webView.goBack();
         else super.onBackPressed();
+    }
+
+    @Override protected void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        if (popupWebView != null) closePopup();
+        super.onDestroy();
     }
 }
