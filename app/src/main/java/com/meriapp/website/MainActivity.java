@@ -287,9 +287,7 @@ public class MainActivity extends AppCompatActivity {
                 + "r.onupgradeneeded=function(){try{var db=r.result;if(!db.objectStoreNames.contains('firebaseLocalStorage')){db.createObjectStore('firebaseLocalStorage',{keyPath:'fbase_key'});}}catch(e){}};"
                 + "r.onsuccess=function(){res(r.result);}; r.onerror=function(){rej(r.error);};"
                 + "}catch(e){rej(e);}});}"
-                + "try{localStorage.setItem('khanNativeUser',JSON.stringify(user));AndroidApp.onSessionSaved();return;}catch(e){}"
                 + "openDb().then(function(db){return put(db);}).then(function(){"
-                + "try{localStorage.setItem('khanNativeUser',JSON.stringify(user));}catch(e){}"
                 + "try{AndroidApp.onSessionSaved();}catch(e){location.reload();}"
                 + "}).catch(function(err){"
                 + "try{AndroidApp.onSessionError(String(err&&err.message||err));}catch(e){}"
@@ -314,7 +312,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.4");
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.5");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
@@ -427,22 +425,6 @@ public class MainActivity extends AppCompatActivity {
                     + "\n  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) return null;";
             if (!original.contains(marker)) return null;
             String patched = original.replace(marker, replacement);
-            patched = patched.replace(
-                    "  onAuthStateChanged\n} from \"https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js\";",
-                    "  onAuthStateChanged as firebaseOnAuthStateChanged\n} from \"https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js\";");
-            patched = patched.replace(
-                    "export { onAuthStateChanged };",
-                    "export function onAuthStateChanged(authInstance, callback) {\n"
-                            + "  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) {\n"
-                            + "    let raw = null;\n"
-                            + "    try { raw = localStorage.getItem('khanNativeUser'); } catch (e) {}\n"
-                            + "    let nativeUser = null;\n"
-                            + "    try { nativeUser = raw ? JSON.parse(raw) : null; } catch (e) {}\n"
-                            + "    setTimeout(() => callback(nativeUser), 0);\n"
-                            + "    return () => {};\n"
-                            + "  }\n"
-                            + "  return firebaseOnAuthStateChanged(authInstance, callback);\n"
-                            + "}");
             return new WebResourceResponse("application/javascript", "UTF-8",
                     new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception ignored) {
