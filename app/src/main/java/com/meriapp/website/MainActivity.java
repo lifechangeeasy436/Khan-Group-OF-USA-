@@ -44,6 +44,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String SITE_URL = "https://khan-group-usai.netlify.app/";
     private static final String WEB_CLIENT_ID = "936320013602-fv2o7looid0okt08di7i0919huvtsoc7.apps.googleusercontent.com";
     private GoogleSignInClient googleClient;
+    private boolean pushInitStarted = false;
 
     // Website se aane wale login clicks ko yahan pakadte hain
     public class AppBridge {
@@ -290,7 +291,11 @@ public class MainActivity extends AppCompatActivity {
             }
             @Override public void onPageFinished(WebView v, String url) {
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
-                if (!isPopup) injectLoginBridge();
+                if (!isPopup) {
+                    injectLoginBridge();
+                    if (url != null && url.startsWith("https://khan-group-usai.netlify.app/"))
+                        v.postDelayed(() -> initializePushServices(), 2000);
+                }
                 if (isPopup && url != null && url.contains("khan-group-usai.netlify.app")) {
                     closePopup();
                     if (webView != null) webView.reload();
@@ -384,11 +389,16 @@ public class MainActivity extends AppCompatActivity {
         configureWebView(webView);
         try { webView.addJavascriptInterface(new AppBridge(), "AndroidApp"); } catch (Exception ignored) {}
         askPermissions();
-        KhanMessagingService.createChannel(this);
-        fetchFcmToken();
         webView.setWebChromeClient(makeChromeClient(false));
         webView.setWebViewClient(makeClient(false));
         webView.loadUrl(SITE_URL);
+    }
+
+    private void initializePushServices() {
+        if (pushInitStarted) return;
+        pushInitStarted = true;
+        try { KhanMessagingService.createChannel(this); } catch (Exception ignored) {}
+        fetchFcmToken();
     }
 
     // FCM token lo aur save karo — website baad mein isay user account se jodegi
