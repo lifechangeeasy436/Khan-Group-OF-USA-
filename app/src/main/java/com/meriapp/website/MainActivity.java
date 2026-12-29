@@ -39,6 +39,8 @@ import com.google.firebase.auth.AuthResult;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.GoogleAuthProvider;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -309,7 +311,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", ""));
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.3");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
@@ -336,6 +338,17 @@ public class MainActivity extends AppCompatActivity {
 
     private WebViewClient makeClient(final boolean isPopup) {
         return new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse nativeResponse = interceptNativeAuthModule(request.getUrl().toString());
+                return nativeResponse != null ? nativeResponse : super.shouldInterceptRequest(view, request);
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                WebResourceResponse nativeResponse = interceptNativeAuthModule(url);
+                return nativeResponse != null ? nativeResponse : super.shouldInterceptRequest(view, url);
+            }
+
             @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return handleScheme(url);
             }
@@ -382,6 +395,42 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         };
+    }
+
+    // Native Google sign-in ke baad website ka redirect flow dobara na chale.
+    // WebView mein getRedirectResult() Android 11 par auth/internal-error deta hai;
+    // normal Chrome/website par original APIbase64.js bilkul unchanged rehta hai.
+    private WebResourceResponse interceptNativeAuthModule(String url) {
+        if (url == null || !url.startsWith("https://khan-group-usai.netlify.app/")) return null;
+        if (!url.endsWith("/APIbase64.js") && !url.contains("/APIbase64.js?")) return null;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(15000);
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream input = conn.getInputStream();
+            BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+            StringBuilder source = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) source.append(line).append('\n');
+            reader.close();
+            String original = source.toString();
+            String marker = "export async function checkGoogleRedirect() {";
+            String replacement = marker
+                    + "\n  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) return null;";
+            if (!original.contains(marker)) return null;
+            String patched = original.replace(marker, replacement);
+            return new WebResourceResponse("application/javascript", "UTF-8",
+                    new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     // Website ke "Continue with Google" button ko asal Gmail picker se jod do
