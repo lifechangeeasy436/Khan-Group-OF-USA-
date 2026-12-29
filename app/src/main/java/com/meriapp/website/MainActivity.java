@@ -312,7 +312,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.6");
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.7");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
@@ -425,6 +425,14 @@ public class MainActivity extends AppCompatActivity {
                     + "\n  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) return null;";
             if (!original.contains(marker)) return null;
             String patched = original.replace(marker, replacement);
+            String nativeSignInGuard = "export async function signInWithGoogle() {"
+                    + "\n  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) {"
+                    + "\n    if (window.__nativeLoginInProgress) return null;"
+                    + "\n    window.__nativeLoginInProgress = true;"
+                    + "\n    AndroidApp.startGoogleSignIn();"
+                    + "\n    return null;"
+                    + "\n  }";
+            patched = patched.replace("export async function signInWithGoogle() {", nativeSignInGuard);
             patched = patched.replace(
                     "  getAuth,\n",
                     "  getAuth,\n  initializeAuth,\n  browserLocalPersistence,\n");
