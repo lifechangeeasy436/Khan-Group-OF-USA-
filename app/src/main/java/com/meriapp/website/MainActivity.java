@@ -287,6 +287,7 @@ public class MainActivity extends AppCompatActivity {
                 + "r.onsuccess=function(){res(r.result);}; r.onerror=function(){rej(r.error);};"
                 + "}catch(e){rej(e);}});}"
                 + "openDb().then(function(db){return put(db);}).then(function(){"
+                + "try{localStorage.setItem('khanNativeUser',JSON.stringify(user));}catch(e){}"
                 + "try{AndroidApp.onSessionSaved();}catch(e){location.reload();}"
                 + "}).catch(function(err){"
                 + "try{AndroidApp.onSessionError(String(err&&err.message||err));}catch(e){}"
@@ -424,6 +425,22 @@ public class MainActivity extends AppCompatActivity {
                     + "\n  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) return null;";
             if (!original.contains(marker)) return null;
             String patched = original.replace(marker, replacement);
+            patched = patched.replace(
+                    "  onAuthStateChanged\n} from \"https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js\";",
+                    "  onAuthStateChanged as firebaseOnAuthStateChanged\n} from \"https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js\";");
+            patched = patched.replace(
+                    "export { onAuthStateChanged };",
+                    "export function onAuthStateChanged(authInstance, callback) {\n"
+                            + "  if (navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1) {\n"
+                            + "    let raw = null;\n"
+                            + "    try { raw = localStorage.getItem('khanNativeUser'); } catch (e) {}\n"
+                            + "    let nativeUser = null;\n"
+                            + "    try { nativeUser = raw ? JSON.parse(raw) : null; } catch (e) {}\n"
+                            + "    setTimeout(() => callback(nativeUser), 0);\n"
+                            + "    return () => {};\n"
+                            + "  }\n"
+                            + "  return firebaseOnAuthStateChanged(authInstance, callback);\n"
+                            + "}");
             return new WebResourceResponse("application/javascript", "UTF-8",
                     new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception ignored) {
