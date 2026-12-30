@@ -261,7 +261,7 @@ public class MainActivity extends AppCompatActivity {
         user.put("stsTokenManager", sts);
         long now = System.currentTimeMillis();
         user.put("createdAt", String.valueOf(now));
-        user.put("lastLoginAt", now);
+        user.put("lastLoginAt", String.valueOf(now));
         user.put("apiKey", "AIzaSyAp3_foVCGrpOEm_bTfLHjzs-f5bsYelO4");
         user.put("appName", "[DEFAULT]");
         return user.toString();
@@ -312,7 +312,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.7");
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.8");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
@@ -435,11 +435,11 @@ public class MainActivity extends AppCompatActivity {
             patched = patched.replace("export async function signInWithGoogle() {", nativeSignInGuard);
             patched = patched.replace(
                     "  getAuth,\n",
-                    "  getAuth,\n  initializeAuth,\n  browserLocalPersistence,\n");
+                    "  getAuth,\n  initializeAuth,\n  indexedDBLocalPersistence,\n  browserLocalPersistence,\n");
             patched = patched.replace(
                     "export const auth = getAuth(app);",
                     "export const auth = navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1"
-                            + " ? initializeAuth(app, { persistence: browserLocalPersistence, popupRedirectResolver: null })"
+                            + " ? initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence], popupRedirectResolver: null })"
                             + " : getAuth(app);");
             return new WebResourceResponse("application/javascript", "UTF-8",
                     new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
