@@ -313,7 +313,7 @@ public class MainActivity extends AppCompatActivity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         try {
             String ua = s.getUserAgentString();
-            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.8");
+            if (ua != null) s.setUserAgentString(ua.replace("; wv", "") + " KhanGroupAndroid/1.9.9");
         } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         try { CookieManager.getInstance().setAcceptCookie(true); } catch (Exception ignored) {}
@@ -367,6 +367,7 @@ public class MainActivity extends AppCompatActivity {
                     if (pageLoadWatchdog != null) mainHandler.removeCallbacks(pageLoadWatchdog);
                     if (isTrustedUrl(url)) {
                         injectLoginBridge();
+                        injectAndroidMenuStabilityStyles(v);
                         startSplashWatchdog(v);
                         v.postDelayed(() -> initializePushServices(), 2000);
                     }
@@ -489,6 +490,20 @@ public class MainActivity extends AppCompatActivity {
                 + "},true);"
                 + "})();";
         try { webView.evaluateJavascript(js, null); } catch (Exception ignored) {}
+    }
+
+    // Android WebView compatibility: menu overlay ki compositing flicker ko band karo.
+    private void injectAndroidMenuStabilityStyles(WebView target) {
+        String css = "#menuOverlay{background:rgba(3,3,9,.84)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;transition:none!important;}"
+                + "#menuOverlay.show{opacity:1!important;}"
+                + "#menuOverlay .menu-panel,#menuOverlay.show .menu-panel{transform:none!important;opacity:1!important;transition:none!important;will-change:auto!important;}"
+                + "#menuOverlay .menu-item,#menuOverlay .menu-item:active{transform:none!important;transition:none!important;}"
+                + "#menuOverlay .menu-user-card,#menuOverlay .menu-dp,#menuOverlay .menu-item::before,#menuOverlay .item-badge{animation:none!important;}"
+                + "#menuOverlay .menu-item::before{display:none!important;}";
+        String js = "(function(){var id='android-menu-stability-fix';var style=document.getElementById(id);"
+                + "if(!style){style=document.createElement('style');style.id=id;document.head.appendChild(style);}"
+                + "style.textContent=" + JSONObject.quote(css) + ";})();";
+        try { target.evaluateJavascript(js, null); } catch (Exception ignored) {}
     }
 
     private WebChromeClient makeChromeClient(final boolean isPopup) {
