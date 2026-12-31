@@ -50,6 +50,7 @@ import org.json.JSONObject;
 
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
+    private volatile byte[] cachedNativeAuthModule;
     private WebView popupWebView;
     private ValueCallback<Uri[]> uploadCallback;
     private ValueCallback<Uri[]> popupUploadCallback;
@@ -404,6 +405,11 @@ public class MainActivity extends AppCompatActivity {
     private WebResourceResponse interceptNativeAuthModule(String url) {
         if (url == null || !url.startsWith("https://khan-group-usai.netlify.app/")) return null;
         if (!url.endsWith("/APIbase64.js") && !url.contains("/APIbase64.js?")) return null;
+        byte[] cachedModule = cachedNativeAuthModule;
+        if (cachedModule != null) {
+            return new WebResourceResponse("application/javascript", "UTF-8",
+                    new ByteArrayInputStream(cachedModule));
+        }
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -441,8 +447,10 @@ public class MainActivity extends AppCompatActivity {
                     "export const auth = navigator.userAgent.indexOf('KhanGroupAndroid/') !== -1"
                             + " ? initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence], popupRedirectResolver: null })"
                             + " : getAuth(app);");
+            byte[] patchedBytes = patched.getBytes(StandardCharsets.UTF_8);
+            cachedNativeAuthModule = patchedBytes;
             return new WebResourceResponse("application/javascript", "UTF-8",
-                    new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
+                    new ByteArrayInputStream(patchedBytes));
         } catch (Exception ignored) {
             return null;
         } finally {
