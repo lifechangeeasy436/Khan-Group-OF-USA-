@@ -6,6 +6,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -17,7 +19,7 @@ import com.google.firebase.messaging.RemoteMessage;
 // upar banner + shade mein dikhayegi. Click par app dashboard khulegi.
 public class KhanMessagingService extends FirebaseMessagingService {
 
-    public static final String CHANNEL_ID = "khan_group_alerts";
+    public static final String CHANNEL_ID = "khan_group_alerts_custom_v1";
     public static final String CHANNEL_NAME = "Khan Group OF USA Alerts";
 
     // Naya token mile to save kar do — website isay user ke account mein likhegi
@@ -57,6 +59,7 @@ public class KhanMessagingService extends FirebaseMessagingService {
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setSound(notificationSoundUri(this))
                     .setAutoCancel(true)
                     .setContentIntent(pendingIntent);
 
@@ -71,6 +74,10 @@ public class KhanMessagingService extends FirebaseMessagingService {
         } catch (Exception ignored) {}
     }
 
+    private static Uri notificationSoundUri(Context context) {
+        return Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.khan_notification_bell);
+    }
+
     public static void createChannel(Context context) {
         try {
             if (Build.VERSION.SDK_INT >= 26) {
@@ -81,6 +88,10 @@ public class KhanMessagingService extends FirebaseMessagingService {
                             CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
                     channel.setDescription("Level approve, withdrawal aur offers ki notifications");
                     channel.enableVibration(true);
+                    channel.setSound(notificationSoundUri(context), new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build());
                     manager.createNotificationChannel(channel);
                 }
             }

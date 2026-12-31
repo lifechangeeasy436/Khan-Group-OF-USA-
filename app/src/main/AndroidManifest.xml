@@ -21,6 +21,6 @@
     </service>
     <meta-data
       android:name="com.google.firebase.messaging.default_notification_channel_id"
-      android:value="khan_group_alerts" />
+      android:value="khan_group_alerts_custom_v1" />
   </application>
 </manifest>
