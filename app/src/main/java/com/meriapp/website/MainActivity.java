@@ -8,6 +8,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.http.SslError;
 import android.net.Uri;
 import android.os.Build;
@@ -21,7 +22,7 @@ import android.webkit.*;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
@@ -50,6 +51,7 @@ import org.json.JSONObject;
 
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
+    private ProgressBar pageProgressBar;
     private volatile byte[] cachedNativeAuthModule;
     private WebView popupWebView;
     private ValueCallback<Uri[]> uploadCallback;
@@ -62,6 +64,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String WEB_CLIENT_ID = "936320013602-fv2o7looid0okt08di7i0919huvtsoc7.apps.googleusercontent.com";
     private GoogleSignInClient googleClient;
     private boolean pushInitStarted = false;
+    private boolean fcmTokenFetchInProgress = false;
     private FrameLayout rootLayout;
     private LinearLayout diagnosticPanel;
     private TextView diagnosticTitle;
@@ -70,11 +73,19 @@ public class MainActivity extends AppCompatActivity {
     private Runnable pageLoadWatchdog;
     private Runnable splashWatchdog;
     private Runnable authOperationWatchdog;
+    private Runnable diagnosticHideRunnable;
+    private Runnable diagnosticRepeatRunnable;
     private int navigationGeneration = 0;
     private boolean pageFinished = false;
+    private boolean hardNavigationError = false;
+    private boolean diagnosticRepeatActive = false;
+    private String currentNavigationUrl = SITE_URL;
+    private String lastDiagnosticTitle = "";
     private String lastDiagnosticMessage = "";
     private static final long PAGE_LOAD_TIMEOUT_MS = 25000L;
     private static final long STARTUP_TIMEOUT_MS = 20000L;
+    private static final long ERROR_BANNER_VISIBLE_MS = 4000L;
+    private static final long ERROR_BANNER_REPEAT_MS = 12000L;
 
     // Website se aane wale login clicks ko yahan pakadte hain
     public class AppBridge {
@@ -304,6 +315,7 @@ public class MainActivity extends AppCompatActivity {
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setUseWideViewPort(true);
@@ -358,13 +370,20 @@ public class MainActivity extends AppCompatActivity {
                 return handleScheme(request.getUrl().toString());
             }
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
-                if (!isPopup) beginPageWatchdog(v);
+                if (!isPopup) {
+                    currentNavigationUrl = url;
+                    hardNavigationError = false;
+                    showPageProgress();
+                    beginPageWatchdog(v);
+                }
             }
             @Override public void onPageFinished(WebView v, String url) {
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
                 if (!isPopup) {
                     pageFinished = true;
+                    hidePageProgress();
                     if (pageLoadWatchdog != null) mainHandler.removeCallbacks(pageLoadWatchdog);
+                    if (!hardNavigationError) hideDiagnostic();
                     if (isTrustedUrl(url)) {
                         injectLoginBridge();
                         injectAndroidMenuStabilityStyles(v);
@@ -379,20 +398,27 @@ public class MainActivity extends AppCompatActivity {
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!isPopup && request.isForMainFrame()) {
-                    showDiagnostic("Website load error",
+                    hardNavigationError = true;
+                    hidePageProgress();
+                    boolean networkError = isNetworkError(error.getErrorCode());
+                    showDiagnostic(networkError ? "Network issue" : "Server-side issue",
                             "WebView error code " + error.getErrorCode() + ": " + error.getDescription());
                 }
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 if (!isPopup && request.isForMainFrame()) {
-                    showDiagnostic("Website HTTP error", "Server ne HTTP " + response.getStatusCode()
+                    hardNavigationError = true;
+                    hidePageProgress();
+                    showDiagnostic("Server-side issue", "Server ne HTTP " + response.getStatusCode()
                             + " return kiya. Host: " + safeHost(request.getUrl().toString()));
                 }
             }
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
                 if (!isPopup) {
-                    showDiagnostic("Secure connection error", "Certificate check fail hua. Host: "
+                    hardNavigationError = true;
+                    hidePageProgress();
+                    showDiagnostic("Server-side issue", "Certificate check fail hua. Host: "
                             + safeHost(error.getUrl()) + ", SSL error code: " + error.getPrimaryError()
                             + ". Security ke liye unsafe connection allow nahi kiya gaya.");
                 }
@@ -545,6 +571,9 @@ public class MainActivity extends AppCompatActivity {
                 }
                 return true;
             }
+            @Override public void onProgressChanged(WebView view, int newProgress) {
+                if (!isPopup) updatePageProgress(newProgress);
+            }
             @Override public void onCloseWindow(WebView window) {
                 closePopup();
             }
@@ -558,6 +587,18 @@ public class MainActivity extends AppCompatActivity {
     private boolean isTrustedUrl(String url) {
         try { return "khan-group-usai.netlify.app".equalsIgnoreCase(Uri.parse(url).getHost()); }
         catch (Exception ignored) { return false; }
+    }
+
+    private boolean isTrustedHttpsUrl(String url) {
+        return url != null && url.regionMatches(true, 0, "https://", 0, 8) && isTrustedUrl(url);
+    }
+
+    private boolean isNetworkError(int code) {
+        return code == WebViewClient.ERROR_HOST_LOOKUP
+                || code == WebViewClient.ERROR_CONNECT
+                || code == WebViewClient.ERROR_TIMEOUT
+                || code == WebViewClient.ERROR_IO
+                || code == WebViewClient.ERROR_PROXY_AUTHENTICATION;
     }
 
     private String safeHost(String url) {
@@ -580,40 +621,115 @@ public class MainActivity extends AppCompatActivity {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    private void createPageProgressBar() {
+        pageProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pageProgressBar.setMax(100);
+        pageProgressBar.setProgress(0);
+        pageProgressBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP);
+        rootLayout.addView(pageProgressBar, params);
+    }
+
+    private void showPageProgress() {
+        if (pageProgressBar == null) return;
+        pageProgressBar.setProgress(4);
+        pageProgressBar.setVisibility(View.VISIBLE);
+    }
+
+    private void updatePageProgress(int progress) {
+        if (pageProgressBar == null) return;
+        if (progress < 100) {
+            pageProgressBar.setProgress(Math.max(4, progress));
+            pageProgressBar.setVisibility(View.VISIBLE);
+            return;
+        }
+        pageProgressBar.setProgress(100);
+        final int generation = navigationGeneration;
+        pageProgressBar.postDelayed(() -> {
+            if (generation == navigationGeneration && pageFinished) hidePageProgress();
+        }, 250L);
+    }
+
+    private void hidePageProgress() {
+        if (pageProgressBar != null) pageProgressBar.setVisibility(View.GONE);
+    }
+
     private void createDiagnosticPanel() {
         diagnosticPanel = new LinearLayout(this);
         diagnosticPanel.setOrientation(LinearLayout.VERTICAL);
-        diagnosticPanel.setGravity(Gravity.CENTER_VERTICAL);
-        diagnosticPanel.setPadding(dp(22), dp(22), dp(22), dp(22));
-        diagnosticPanel.setBackgroundColor(Color.rgb(255, 248, 246));
+        diagnosticPanel.setPadding(dp(14), dp(10), dp(14), dp(8));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.rgb(255, 239, 237));
+        background.setCornerRadius(dp(12));
+        background.setStroke(dp(1), Color.rgb(235, 160, 154));
+        diagnosticPanel.setBackground(background);
+        diagnosticPanel.setElevation(dp(8));
+        diagnosticPanel.setClickable(true);
         diagnosticTitle = new TextView(this);
         diagnosticTitle.setTextColor(Color.rgb(150, 30, 30));
-        diagnosticTitle.setTextSize(22);
-        diagnosticTitle.setText("App error");
+        diagnosticTitle.setTextSize(15);
+        diagnosticTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        diagnosticTitle.setText("Network ka masla");
         diagnosticPanel.addView(diagnosticTitle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        ScrollView scroll = new ScrollView(this);
         diagnosticDetails = new TextView(this);
-        diagnosticDetails.setTextColor(Color.rgb(35, 35, 35));
-        diagnosticDetails.setTextSize(16);
-        diagnosticDetails.setTextIsSelectable(true);
-        diagnosticDetails.setPadding(0, dp(14), 0, dp(14));
-        scroll.addView(diagnosticDetails);
-        diagnosticPanel.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        diagnosticDetails.setTextColor(Color.rgb(55, 45, 45));
+        diagnosticDetails.setTextSize(12);
+        diagnosticDetails.setMaxLines(2);
+        diagnosticDetails.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        diagnosticDetails.setPadding(0, dp(3), 0, dp(5));
+        diagnosticPanel.addView(diagnosticDetails, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         Button retry = new Button(this);
-        retry.setText("Retry / Dobara koshish");
+        retry.setText("Try again");
+        retry.setAllCaps(false);
+        retry.setTextSize(12);
+        retry.setMinHeight(dp(36));
+        retry.setMinimumHeight(dp(36));
+        retry.setPadding(dp(10), 0, dp(10), 0);
         retry.setOnClickListener(v -> retryPage());
-        diagnosticPanel.addView(retry, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Button copy = new Button(this);
-        copy.setText("Copy error");
+        copy.setText("Copy details");
+        copy.setAllCaps(false);
+        copy.setTextSize(12);
+        copy.setMinHeight(dp(36));
+        copy.setMinimumHeight(dp(36));
+        copy.setPadding(dp(8), 0, dp(8), 0);
         copy.setOnClickListener(v -> copyDiagnostics());
-        diagnosticPanel.addView(copy, new LinearLayout.LayoutParams(
+        actions.addView(retry, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        copyParams.setMargins(dp(5), 0, 0, 0);
+        actions.addView(copy, copyParams);
+        diagnosticPanel.addView(actions, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        rootLayout.addView(diagnosticPanel, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        bannerParams.setMargins(dp(12), dp(10), dp(12), 0);
+        rootLayout.addView(diagnosticPanel, bannerParams);
         diagnosticPanel.setVisibility(View.GONE);
+    }
+
+    private boolean shouldRepeatDiagnostic(String title) {
+        String normalized = title != null ? title.toLowerCase(java.util.Locale.US) : "";
+        return normalized.contains("network") || normalized.contains("timeout")
+                || normalized.contains("timed out") || normalized.contains("server-side")
+                || normalized.contains("http error") || normalized.contains("secure connection")
+                || normalized.contains("startup");
+    }
+
+    private void scheduleDiagnosticAutoHide() {
+        if (diagnosticHideRunnable != null) mainHandler.removeCallbacks(diagnosticHideRunnable);
+        diagnosticHideRunnable = () -> {
+            if (diagnosticPanel != null) diagnosticPanel.setVisibility(View.GONE);
+        };
+        mainHandler.postDelayed(diagnosticHideRunnable, ERROR_BANNER_VISIBLE_MS);
     }
 
     private void showDiagnostic(String title, String message) {
@@ -623,25 +739,56 @@ public class MainActivity extends AppCompatActivity {
         }
         if (diagnosticPanel == null) return;
         String safe = sanitizeDiagnostic(message);
+        lastDiagnosticTitle = title != null ? title : "App technical issue";
         lastDiagnosticMessage = safe;
-        diagnosticTitle.setText(title);
-        diagnosticDetails.setText("Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
-                + "Site: khan-group-usai.netlify.app\n\n" + safe
-                + "\n\nError isi device par dikhaya gaya hai; login token/password collect ya copy nahi hota.");
+        String normalized = lastDiagnosticTitle.toLowerCase(java.util.Locale.US);
+        boolean networkIssue = normalized.contains("network") || normalized.contains("timeout")
+                || normalized.contains("timed out") || normalized.contains("load error");
+        boolean serverIssue = normalized.contains("server") || normalized.contains("http")
+                || normalized.contains("secure connection") || normalized.contains("startup");
+        diagnosticTitle.setText(networkIssue ? "Network ka masla"
+                : serverIssue ? "Server/technical masla" : "App ka technical masla");
+        String bannerMessage = networkIssue
+                ? "Network slow ya unavailable hai. Internet check karein, phir Try again dabayein."
+                : serverIssue
+                    ? "Website/server se sahi response nahi mila. Thori dair baad Try again karein."
+                    : safe;
+        if (bannerMessage.length() > 180) bannerMessage = bannerMessage.substring(0, 177) + "…";
+        diagnosticDetails.setText(bannerMessage);
         diagnosticPanel.setVisibility(View.VISIBLE);
         if (pageLoadWatchdog != null) mainHandler.removeCallbacks(pageLoadWatchdog);
         if (splashWatchdog != null) mainHandler.removeCallbacks(splashWatchdog);
         clearAuthOperationWatchdog();
+        diagnosticRepeatActive = shouldRepeatDiagnostic(lastDiagnosticTitle);
+        if (diagnosticRepeatRunnable != null) mainHandler.removeCallbacks(diagnosticRepeatRunnable);
+        scheduleDiagnosticAutoHide();
+        if (diagnosticRepeatActive) {
+            diagnosticRepeatRunnable = new Runnable() {
+                @Override public void run() {
+                    if (!diagnosticRepeatActive || diagnosticPanel == null) return;
+                    diagnosticPanel.setVisibility(View.VISIBLE);
+                    scheduleDiagnosticAutoHide();
+                    mainHandler.postDelayed(this, ERROR_BANNER_REPEAT_MS);
+                }
+            };
+            mainHandler.postDelayed(diagnosticRepeatRunnable, ERROR_BANNER_REPEAT_MS);
+        }
     }
 
     private void hideDiagnostic() {
+        diagnosticRepeatActive = false;
+        if (diagnosticHideRunnable != null) mainHandler.removeCallbacks(diagnosticHideRunnable);
+        if (diagnosticRepeatRunnable != null) mainHandler.removeCallbacks(diagnosticRepeatRunnable);
         if (diagnosticPanel != null) diagnosticPanel.setVisibility(View.GONE);
     }
 
     private void copyDiagnostics() {
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null && diagnosticDetails != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Khan Group app error", diagnosticDetails.getText()));
+            String report = "Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n"
+                    + "Site: khan-group-usai.netlify.app\nTitle: " + lastDiagnosticTitle
+                    + "\nDetails: " + lastDiagnosticMessage;
+            clipboard.setPrimaryClip(ClipData.newPlainText("Khan Group app error", report));
             Toast.makeText(this, "Error details copy ho gayi", Toast.LENGTH_SHORT).show();
         }
     }
@@ -650,8 +797,11 @@ public class MainActivity extends AppCompatActivity {
         clearAuthOperationWatchdog();
         hideDiagnostic();
         if (webView != null) {
+            String targetUrl = currentNavigationUrl;
+            if (!isTrustedHttpsUrl(targetUrl)) targetUrl = webView.getUrl();
+            if (!isTrustedHttpsUrl(targetUrl)) targetUrl = SITE_URL;
             webView.stopLoading();
-            webView.loadUrl(SITE_URL);
+            webView.loadUrl(targetUrl);
         }
     }
 
@@ -666,7 +816,8 @@ public class MainActivity extends AppCompatActivity {
         clearAuthOperationWatchdog();
         pageLoadWatchdog = () -> {
             if (generation == navigationGeneration && !pageFinished) {
-                showDiagnostic("Website load timed out",
+                hidePageProgress();
+                showDiagnostic("Network issue",
                         "Android WebView ne 25 seconds mein page load complete nahi kiya. Network/asset error callback na mila ho to bhi yahan timeout dikh raha hai.");
             }
         };
@@ -686,11 +837,11 @@ public class MainActivity extends AppCompatActivity {
                         String detail = "Website ka main page load ho gaya, lekin Device Verify/auth startup 20 seconds baad bhi complete nahi hua.";
                         if (lastDiagnosticMessage != null && !lastDiagnosticMessage.isEmpty())
                             detail += "\n\nAakhri WebView error: " + lastDiagnosticMessage;
-                        showDiagnostic("App startup/auth timed out", detail);
+                        showDiagnostic("Server-side issue", detail);
                     }
                 });
             } catch (Exception e) {
-                showDiagnostic("App startup check fail", "Page load hua lekin startup state check nahi ho saki: " + e.getClass().getSimpleName());
+                showDiagnostic("Server-side issue", "Page load hua lekin startup state check nahi ho saki: " + e.getClass().getSimpleName());
             }
         };
         mainHandler.postDelayed(splashWatchdog, STARTUP_TIMEOUT_MS);
@@ -725,35 +876,41 @@ public class MainActivity extends AppCompatActivity {
         rootLayout.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(rootLayout);
+        createPageProgressBar();
         createDiagnosticPanel();
         configureWebView(webView);
         try { webView.addJavascriptInterface(new AppBridge(), "AndroidApp"); } catch (Exception ignored) {}
         askPermissions();
+        initializePushServices();
         webView.setWebChromeClient(makeChromeClient(false));
         webView.setWebViewClient(makeClient(false));
         webView.loadUrl(SITE_URL);
     }
 
     private void initializePushServices() {
-        if (pushInitStarted) return;
-        pushInitStarted = true;
-        try { KhanMessagingService.createChannel(this); } catch (Exception ignored) {}
+        if (!pushInitStarted) {
+            pushInitStarted = true;
+            try { KhanMessagingService.createChannel(this); } catch (Exception ignored) {}
+        }
         fetchFcmToken();
     }
 
     // FCM token lo aur save karo — website baad mein isay user account se jodegi
     private void fetchFcmToken() {
+        if (fcmTokenFetchInProgress) return;
+        fcmTokenFetchInProgress = true;
         try {
             FirebaseMessaging.getInstance().getToken()
                     .addOnCompleteListener(task -> {
+                        fcmTokenFetchInProgress = false;
                         if (task.isSuccessful() && task.getResult() != null) {
                             try {
                                 getSharedPreferences("push_prefs", MODE_PRIVATE)
-                                        .edit().putString("fcm_token", task.getResult()).apply();
+                                    .edit().putString("fcm_token", task.getResult()).apply();
                             } catch (Exception ignored) {}
                         }
                     });
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { fcmTokenFetchInProgress = false; }
     }
 
     private void askPermissions() {
